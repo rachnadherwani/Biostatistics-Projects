@@ -1,0 +1,171 @@
+---
+title: "Survival in Advanced Lung Cancer: Kaplan-Meier and Cox Regression"
+output:
+  github_document:
+    toc: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.path = "figures/", fig.width = 7, fig.height = 4.5, dpi = 150)
+```
+
+## Question
+
+Among patients with advanced lung cancer, does survival differ by sex, and does
+that difference hold after accounting for age, physician-rated performance status
+(ECOG) and weight loss?
+
+## Data
+
+The `lung` dataset from the R **survival** package: 228 patients with advanced lung
+cancer from the North Central Cancer Treatment Group (NCCTG).
+
+> Loprinzi CL, Laurie JA, Wieand HS, et al. Prospective evaluation of prognostic
+> variables from patient-completed questionnaires. *Journal of Clinical Oncology.*
+> 1994;12(3):601-607.
+
+```{r packages}
+library(survival)
+library(dplyr)
+library(ggplot2)
+library(broom)
+```
+
+## 1. Data preparation
+
+```{r prep}
+dat <- survival::lung %>%
+  mutate(
+    event = as.integer(status == 2),                      # 1 = died, 0 = censored
+    sex   = factor(sex, levels = c(1, 2), labels = c("Male", "Female")),
+    ecog  = factor(ph.ecog),
+    months = time / 30.4375                               # days -> months
+  )
+
+# ECOG 3 has a single patient; combine with ECOG 2 so the model is estimable
+dat <- dat %>% mutate(ecog_grp = factor(ifelse(ph.ecog >= 2, "2-3", as.character(ph.ecog)),
+                                        levels = c("0", "1", "2-3")))
+
+dat %>%
+  group_by(sex) %>%
+  summarise(n = n(),
+            deaths = sum(event),
+            median_age = median(age),
+            pct_ecog_2plus = round(100 * mean(ph.ecog >= 2, na.rm = TRUE), 1))
+```
+
+## 2. Kaplan-Meier survival by sex
+
+```{r km}
+km <- survfit(Surv(months, event) ~ sex, data = dat)
+km
+s <- summary(km, times = c(6, 12))
+data.frame(sex = sub("sex=", "", s$strata), month = s$time,
+           survival = round(s$surv, 2), lower = round(s$lower, 2), upper = round(s$upper, 2))
+```
+
+```{r km-plot}
+km_df <- tidy(km) %>% mutate(strata = sub("sex=", "", strata))
+
+ggplot(km_df, aes(time, estimate, colour = strata, fill = strata)) +
+  geom_step(linewidth = 0.8) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.15, colour = NA,
+              stat = "identity", outline.type = "full") +
+  geom_point(data = filter(km_df, n.censor > 0), shape = 3, size = 1.5) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Months since enrollment", y = "Survival probability",
+       colour = NULL, fill = NULL,
+       title = "Kaplan-Meier survival by sex",
+       subtitle = "Shaded bands are 95% confidence intervals; + marks censored patients") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top")
+```
+
+Log-rank test for a difference between the curves:
+
+```{r logrank}
+survdiff(Surv(months, event) ~ sex, data = dat)
+```
+
+## 3. Cox proportional hazards model
+
+```{r cox}
+cc <- dat %>% filter(!is.na(ecog_grp), !is.na(wt.loss))   # complete cases
+nrow(cc)
+
+cox_crude <- coxph(Surv(months, event) ~ sex, data = cc)
+cox_adj   <- coxph(Surv(months, event) ~ sex + age + ecog_grp + wt.loss, data = cc)
+
+hr_table <- bind_rows(
+  tidy(cox_crude, exponentiate = TRUE, conf.int = TRUE) %>% mutate(model = "Crude"),
+  tidy(cox_adj,   exponentiate = TRUE, conf.int = TRUE) %>% mutate(model = "Adjusted")
+) %>%
+  transmute(model, term,
+            HR = round(estimate, 2),
+            `95% CI` = sprintf("%.2f to %.2f", conf.low, conf.high),
+            p = signif(p.value, 2))
+knitr::kable(hr_table)
+```
+
+```{r forest-plot, fig.height = 3.5}
+tidy(cox_adj, exponentiate = TRUE, conf.int = TRUE) %>%
+  mutate(term = recode(term,
+                       sexFemale = "Female (vs male)",
+                       age = "Age (per year)",
+                       ecog_grp1 = "ECOG 1 (vs 0)",
+                       `ecog_grp2-3` = "ECOG 2-3 (vs 0)",
+                       wt.loss = "Weight loss (per lb)")) %>%
+  ggplot(aes(estimate, reorder(term, estimate))) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.2) +
+  geom_point(size = 2.5, colour = "#2b6cb0") +
+  scale_x_log10() +
+  labs(x = "Adjusted hazard ratio (log scale, 95% CI)", y = NULL,
+       title = "Adjusted Cox model") +
+  theme_minimal(base_size = 12)
+```
+
+## 4. Checking the proportional hazards assumption
+
+Scaled Schoenfeld residuals: a small p-value would suggest the hazard ratio for
+that covariate changes over time.
+
+```{r ph-check}
+ph <- cox.zph(cox_adj)
+ph
+```
+
+```{r ph-plot, fig.height = 4}
+plot(ph[1], resid = TRUE, se = TRUE, main = "Schoenfeld residuals: sex")
+abline(h = coef(cox_adj)["sexFemale"], col = "red", lty = 2)
+```
+
+## 5. Interpretation
+
+```{r numbers, include = FALSE}
+med <- summary(km)$table[, "median"]
+a <- tidy(cox_adj, exponentiate = TRUE, conf.int = TRUE)
+f <- a[a$term == "sexFemale", ]
+e <- a[a$term == "ecog_grp2-3", ]
+```
+
+* Median survival was **`r round(med[1], 1)` months for men** and
+  **`r round(med[2], 1)` months for women**, and the log-rank test showed the curves differ.
+* After adjusting for age, ECOG performance status and weight loss, women had a
+  hazard of death about **`r round(100 * (1 - f$estimate))`% lower** than men
+  (HR `r round(f$estimate, 2)`, 95% CI `r round(f$conf.low, 2)` to `r round(f$conf.high, 2)`).
+* Performance status was the strongest prognostic factor: ECOG 2-3 vs 0,
+  HR `r round(e$estimate, 2)` (95% CI `r round(e$conf.low, 2)` to `r round(e$conf.high, 2)`).
+* The global Schoenfeld test did not show a clear violation of proportional hazards
+  (p = `r signif(ph$table["GLOBAL", "p"], 2)`). The test for sex alone was borderline
+  (p = `r signif(ph$table["sex", "p"], 2)`), so the sex effect may weaken over follow-up;
+  a time-varying coefficient would be a sensible sensitivity analysis.
+
+**Limitations:** complete-case analysis (patients missing ECOG or weight loss were
+dropped), a modest sample from one cooperative group, and no treatment information
+in the dataset.
+
+```{r session}
+sessionInfo()
+```

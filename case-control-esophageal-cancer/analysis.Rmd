@@ -1,0 +1,206 @@
+---
+title: "Alcohol, Tobacco and Esophageal Cancer: A Case-Control Analysis"
+output:
+  github_document:
+    toc: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.path = "figures/", fig.width = 7, fig.height = 4.5, dpi = 150)
+```
+
+## Question
+
+How strongly are alcohol and tobacco use associated with esophageal cancer, is there a
+dose-response relationship, and how much does adjusting for age and the other exposure
+change the estimates?
+
+## Data
+
+`esoph` from base R's **datasets** package: a case-control study of esophageal cancer in
+Ille-et-Vilaine, France, with 200 male cases and 775 population controls, grouped by age,
+daily alcohol intake and daily tobacco use.
+
+> Tuyns AJ, Péquignot G, Jensen OM. Le cancer de l'oesophage en Ille-et-Vilaine en fonction
+> des niveaux de consommation d'alcool et de tabac. *Bull Cancer.* 1977;64:45-60.
+>
+> Breslow NE, Day NE. *Statistical Methods in Cancer Research. Volume 1: The Analysis of
+> Case-Control Studies.* IARC Scientific Publications No. 32. Lyon: IARC; 1980.
+
+```{r packages}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(broom)
+```
+
+## 1. Data preparation
+
+The data are grouped: each row is one age-alcohol-tobacco cell with counts of cases and
+controls. Factors are converted to unordered so that each level gets its own odds ratio
+against the lowest category.
+
+```{r prep}
+dat <- datasets::esoph %>%
+  mutate(across(c(agegp, alcgp, tobgp), ~ factor(.x, ordered = FALSE)),
+         alc_score = as.integer(alcgp) - 1,    # 0, 1, 2, 3 for trend tests
+         tob_score = as.integer(tobgp) - 1)
+
+c(cases = sum(dat$ncases), controls = sum(dat$ncontrols))
+```
+
+## 2. Crude odds ratios by alcohol group
+
+```{r crude-table}
+crude <- dat %>%
+  group_by(alcgp) %>%
+  summarise(cases = sum(ncases), controls = sum(ncontrols)) %>%
+  mutate(odds = cases / controls,
+         OR = odds / first(odds))
+crude
+```
+
+```{r crude-plot, fig.height = 3.8}
+dat %>%
+  group_by(alcgp, tobgp) %>%
+  summarise(cases = sum(ncases), controls = sum(ncontrols), .groups = "drop") %>%
+  mutate(pct_cases = cases / (cases + controls)) %>%
+  ggplot(aes(alcgp, tobgp, fill = pct_cases)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%d/%d", cases, cases + controls)), size = 3.5) +
+  scale_fill_gradient(low = "#ebf4ff", high = "#c53030", labels = scales::percent) +
+  labs(x = "Alcohol (g/day)", y = "Tobacco (g/day)", fill = "Share\nwho are cases",
+       title = "Cases out of all participants in each exposure cell") +
+  theme_minimal(base_size = 12)
+```
+
+## 3. Logistic regression
+
+Grouped binomial logistic regression with `cbind(cases, controls)` as the outcome. In a
+case-control design the exponentiated coefficients estimate odds ratios; the intercept is
+not interpretable because the case-to-control ratio was fixed by design.
+
+```{r models}
+m_crude <- glm(cbind(ncases, ncontrols) ~ alcgp, family = binomial, data = dat)
+m_age   <- glm(cbind(ncases, ncontrols) ~ agegp + alcgp, family = binomial, data = dat)
+m_full  <- glm(cbind(ncases, ncontrols) ~ agegp + alcgp + tobgp, family = binomial, data = dat)
+
+or_tab <- function(m, label) {
+  tidy(m, exponentiate = TRUE, conf.int = TRUE) %>%
+    filter(grepl("alcgp|tobgp", term)) %>%
+    transmute(model = label, term, OR = estimate, lower = conf.low, upper = conf.high)
+}
+
+ors <- bind_rows(or_tab(m_crude, "Crude"),
+                 or_tab(m_age, "Age-adjusted"),
+                 or_tab(m_full, "Age + other exposure"))
+
+ors %>%
+  mutate(`OR (95% CI)` = sprintf("%.1f (%.1f to %.1f)", OR, lower, upper)) %>%
+  select(model, term, `OR (95% CI)`) %>%
+  pivot_wider(names_from = model, values_from = `OR (95% CI)`) %>%
+  knitr::kable()
+```
+
+```{r or-plot, fig.height = 4.5}
+ors %>%
+  filter(model == "Age + other exposure") %>%
+  mutate(exposure = ifelse(grepl("alc", term), "Alcohol (g/day, vs 0-39)",
+                           "Tobacco (g/day, vs 0-9)"),
+         level = sub("alcgp|tobgp", "", term),
+         level = factor(level, levels = unique(level))) %>%
+  ggplot(aes(OR, level)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = lower, xmax = upper), height = 0.2) +
+  geom_point(size = 2.5, colour = "#2b6cb0") +
+  scale_x_log10() +
+  facet_wrap(~ exposure, ncol = 1, scales = "free_y") +
+  labs(x = "Adjusted odds ratio (log scale, 95% CI)", y = NULL,
+       title = "Mutually adjusted odds ratios, also adjusted for age") +
+  theme_minimal(base_size = 12)
+```
+
+## 4. Dose-response (trend) test
+
+Replacing the categories with ordinal scores tests for a linear trend in the log odds.
+
+```{r trend}
+m_trend <- glm(cbind(ncases, ncontrols) ~ agegp + alc_score + tob_score,
+               family = binomial, data = dat)
+tidy(m_trend, exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term %in% c("alc_score", "tob_score")) %>%
+  mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```
+
+## 5. Effect modification and model fit
+
+Does the effect of alcohol depend on tobacco? A likelihood ratio test compares the model
+with and without an alcohol-by-tobacco interaction (using the trend scores to save degrees
+of freedom).
+
+```{r interaction}
+m_int <- glm(cbind(ncases, ncontrols) ~ agegp + alc_score * tob_score,
+             family = binomial, data = dat)
+anova(m_trend, m_int, test = "LRT")
+```
+
+Goodness of fit of the main-effects model (residual deviance against its degrees of freedom):
+
+```{r fit}
+c(deviance = deviance(m_full), df = df.residual(m_full),
+  p = pchisq(deviance(m_full), df.residual(m_full), lower.tail = FALSE))
+```
+
+## 6. Mantel-Haenszel check
+
+A stratified (non-model) estimate for heavy drinking (80+ g/day) versus lighter drinking,
+pooled across age groups, as a check on the regression.
+
+```{r mh}
+tab <- dat %>%
+  mutate(heavy = ifelse(alc_score >= 2, "80+", "<80")) %>%
+  group_by(agegp, heavy) %>%
+  summarise(cases = sum(ncases), controls = sum(ncontrols), .groups = "drop") %>%
+  pivot_longer(c(cases, controls), names_to = "status", values_to = "n") %>%
+  mutate(heavy = factor(heavy, levels = c("80+", "<80")),
+         status = factor(status, levels = c("cases", "controls")))
+
+arr <- xtabs(n ~ heavy + status + agegp, data = tab)
+# drop age strata with no cases (they carry no information)
+arr <- arr[, , apply(arr, 3, function(s) sum(s[, "cases"]) > 0)]
+mantelhaen.test(arr)
+```
+
+## 7. Interpretation
+
+```{r numbers, include = FALSE}
+f <- ors %>% filter(model == "Age + other exposure")
+a3 <- f[f$term == "alcgp120+", ]
+t3 <- f[f$term == "tobgp30+", ]
+tr <- tidy(m_trend, exponentiate = TRUE, conf.int = TRUE)
+mh <- mantelhaen.test(arr)
+```
+
+* Both exposures show strong, graded associations with esophageal cancer.
+* Compared with drinking under 40 g/day, drinking **120+ g/day** carried an odds ratio of
+  **`r round(a3$OR, 1)`** (95% CI `r round(a3$lower, 1)` to `r round(a3$upper, 1)`),
+  adjusted for age and tobacco.
+* Smoking **30+ g/day** vs under 10 g/day: OR **`r round(t3$OR, 1)`**
+  (`r round(t3$lower, 1)` to `r round(t3$upper, 1)`), adjusted for age and alcohol.
+* Each step up in alcohol category multiplied the odds by about
+  `r round(tr$estimate[tr$term == "alc_score"], 1)`, and each tobacco step by about
+  `r round(tr$estimate[tr$term == "tob_score"], 1)`.
+* A model-free Mantel-Haenszel check, pooling across age groups, gave an OR of
+  `r round(mh$estimate, 1)` for drinking 80+ g/day vs less than 80 g/day,
+  which tells the same story as the regression.
+* There was no strong evidence that the effect of alcohol differs by tobacco level on the
+  multiplicative scale.
+
+**Limitations:** case-control data give odds ratios, not risks; exposure is self-reported
+and grouped; all participants are men from one region; tobacco and alcohol categories are
+broad, so residual confounding within categories is possible.
+
+```{r session}
+sessionInfo()
+```
