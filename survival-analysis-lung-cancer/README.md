@@ -37,8 +37,13 @@ Treatment Group (NCCTG), with survival time in days and a death/censoring indica
 - Log-rank test: chi-square 10.3 on 1 df, p = 0.001.
 - Adjusted hazard ratio for women vs men: **0.55 (95% CI 0.39 to 0.78)**.
 - Poor performance status (ECOG 2-3 vs 0) carried the largest risk: HR 2.77 (1.69 to 4.53).
+
+![Adjusted hazard ratios](figures/forest-plot-1.png)
+
 - No clear global violation of proportional hazards (p = 0.36); the sex term was
   borderline (p = 0.09), noted as a limitation.
+
+![Schoenfeld residual checks](figures/ph-plot-1.png)
 
 ## How to run
 

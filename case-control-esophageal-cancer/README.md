@@ -35,6 +35,8 @@ study, 200 male cases and 775 population controls, grouped by age, alcohol and t
 
 ## Key results
 
+![Crude odds ratios by exposure level](figures/crude-plot-1.png)
+
 Odds ratios adjusted for age and the other exposure:
 
 | Exposure | OR (95% CI) |

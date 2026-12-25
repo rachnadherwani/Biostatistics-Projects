@@ -9,7 +9,12 @@ rendered report (`analysis.md`) showing the code and its output.
 | [Survival in advanced lung cancer](survival-analysis-lung-cancer/) | R | Kaplan-Meier curves, log-rank test, Cox proportional hazards regression and Schoenfeld residual checks |
 | [Alcohol, tobacco and esophageal cancer](case-control-esophageal-cancer/) | R | Case-control analysis: logistic regression, odds ratios, confounding, dose-response, interaction and Mantel-Haenszel |
 
-![Kaplan-Meier curves by sex](survival-analysis-lung-cancer/figures/km-plot-1.png)
+## Figures
+
+| Lung cancer survival | Esophageal cancer case-control |
+|---|---|
+| ![Kaplan-Meier curves by sex](survival-analysis-lung-cancer/figures/km-plot-1.png) | ![Adjusted odds ratios](case-control-esophageal-cancer/figures/or-plot-1.png) |
+| ![Adjusted hazard ratios](survival-analysis-lung-cancer/figures/forest-plot-1.png) | ![Crude odds ratios](case-control-esophageal-cancer/figures/crude-plot-1.png) |
 
 ## Running the projects
 
@@ -21,5 +26,5 @@ rmarkdown::render("survival-analysis-lung-cancer/analysis.Rmd")
 rmarkdown::render("case-control-esophageal-cancer/analysis.Rmd")
 ```
 
-Related: [Epidemiology](https://github.com/Lazykhaleesi/Epidemiology) (outbreak
+Related: [Epidemiology](https://github.com/rachnadherwani/Epidemiology) (outbreak
 investigation, SIR modeling and NetLogo agent-based models).
